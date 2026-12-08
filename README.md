@@ -15,7 +15,7 @@ or card is kept as raw JSONL/HTML so the construction steps can be re-run.
 
 ## Requirements
 
-* Python 3 (developed and tested with 3.12).
+* Python 3.10 or later (developed and tested with 3.12).
 * **Google Chrome installed** is strongly recommended. LEGIS sits behind a
   Cloudflare challenge; the scraper drives your installed Chrome through
   Playwright. If Chrome is not found it falls back to Playwright's bundled
@@ -28,11 +28,11 @@ or card is kept as raw JSONL/HTML so the construction steps can be re-run.
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-playwright install chromium     # fallback browser; installed Chrome is preferred
+python -m pip install .
+python -m playwright install chromium     # fallback browser; installed Chrome is preferred
+house-legis --help
 ```
 
-`requirements.txt` also lists `pytest` so that the tests can run.
 
 ## Data directory
 
@@ -56,7 +56,7 @@ be committed or shared (the repository tracks only `data/.gitkeep`).
 
 ## Commands
 
-Run `python -m scraper.house_legis <command> --help` for every option.
+Run `house-legis <command> --help` for every option.
 
 | Command | Purpose |
 |---|---|
@@ -71,7 +71,7 @@ Run `python -m scraper.house_legis <command> --help` for every option.
 ### collect-bills
 
 ```bash
-python -m scraper.house_legis collect-bills --congress 19
+house-legis collect-bills --congress 19
 ```
 
 Requests bill numbers `HB00001`, `HB00002`, … in batches (`--batch-size`, default
@@ -85,9 +85,9 @@ resumable side file that replaces the base file only after every known bill was 
 ### collect-series
 
 ```bash
-python -m scraper.house_legis collect-series --congress 20 --series HR
-python -m scraper.house_legis collect-series --congress 20 --series HCR
-python -m scraper.house_legis collect-series --congress 20 --series HJ
+house-legis collect-series --congress 20 --series HR
+house-legis collect-series --congress 20 --series HCR
+house-legis collect-series --congress 20 --series HJ
 ```
 
 `--identifiers-file ids.txt` (one identifier per line, `#` comments allowed; `HR` and
@@ -98,7 +98,7 @@ return are listed in `data/reports/`.
 ### recover-coauthors
 
 ```bash
-python -m scraper.house_legis recover-coauthors --congress 8 --delay 5
+house-legis recover-coauthors --congress 8 --delay 5
 ```
 
 Run this after `collect-bills` for the same Congress. For each member in the LEGIS
@@ -124,10 +124,10 @@ results page, and keeps the raw HTML. It does **not** re-enumerate bill numbers.
 ### collect-members, build-*
 
 ```bash
-python -m scraper.house_legis collect-members          # needs data/raw/house_data_*.jsonl
-python -m scraper.house_legis build-house-csvs --congresses 8 9 10
-python -m scraper.house_legis build-member-csvs
-python -m scraper.house_legis build-master --first-congress 8 --last-congress 20
+house-legis collect-members          # needs data/raw/house_data_*.jsonl
+house-legis build-house-csvs --congresses 8 9 10
+house-legis build-member-csvs
+house-legis build-master --first-congress 8 --last-congress 20
 ```
 
 Member profile pages exist only for members of the current Congress; codes of former
@@ -151,6 +151,7 @@ instead of silently de-duplicating.
 ## Tests
 
 ```bash
+python -m pip install ".[test]"
 python -m pytest -q
 ```
 

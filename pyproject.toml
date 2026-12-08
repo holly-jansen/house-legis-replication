@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "house-legis-replication"
+version = "0.1.0"
+description = "Tools for collecting and reproducing Philippine House LEGIS records"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "beautifulsoup4>=4.12",
+    "lxml>=5.0",
+    "playwright>=1.45",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+
+[project.scripts]
+house-legis = "scraper.house_legis:main"
+
+[tool.setuptools.packages.find]
+include = ["scraper", "scraper.*"]
