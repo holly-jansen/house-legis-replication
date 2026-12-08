@@ -13,6 +13,42 @@ or card is kept as raw JSONL/HTML so the construction steps can be re-run.
 > **Status:** research code. Collection depends on the live LEGIS website,
 > which can change or throttle requests. See [Known limitations](#known-limitations).
 
+## Python package
+
+`house-legis-replication` is a Python package for collecting and processing legislative records from the Philippine House of Representatives' Legislative Information System (LEGIS).
+
+The package provides a command-line interface for collecting House bills, resolutions, member profiles, and committee records; recovering co-author associations through member searches; and building structured, analysis-ready CSV files from the collected records.
+
+**Install from PyPI:**
+
+```bash
+python -m pip install house-legis-replication
+```
+
+For the test dependencies:
+
+```bash
+python -m pip install "house-legis-replication[test]"
+```
+
+The package installs the `house-legis` command. To see the available operations:
+
+```bash
+house-legis --help
+```
+
+For example, to collect House bills for the 19th Congress:
+
+```bash
+house-legis collect-bills --congress 19
+```
+
+**Package:** [house-legis-replication on PyPI](https://pypi.org/project/house-legis-replication/)
+
+**Version:** 0.1.0
+
+The package distributes the collection and processing code, not a pre-collected legislative dataset. Collection depends on the availability and behavior of the official LEGIS website. A locally installed version of Google Chrome is recommended because LEGIS may present Cloudflare challenges. See the repository documentation for installation details, recommended workflows, data organization, and known limitations.
+
 ## Requirements
 
 * Python 3.10 or later (developed and tested with 3.12).
