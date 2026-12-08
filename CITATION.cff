@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it."
+title: "Philippine House LEGIS Replication Code"
+authors:
+  - family-names: Jansen
+    given-names: Holly E.
+    affiliation: "University of California San Diego"
+license: MIT
