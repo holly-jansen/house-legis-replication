@@ -1,8 +1,27 @@
 cff-version: 1.2.0
-message: "If you use this software in your research, please cite it."
-title: "Philippine House LEGIS Replication Code"
+message: "If you use this software in your research, please cite this specific release."
+title: "House LEGIS Replication"
+abstract: >-
+  A Python toolkit for collecting and processing legislative records
+  from the Philippine House of Representatives' Legislative Information
+  System (LEGIS). The software supports collection of bills, resolutions,
+  member profiles, co-author associations, and construction of structured
+  legislative and authorship datasets.
 authors:
   - family-names: Jansen
-    given-names: Holly E.
+    given-names: "Holly E."
     affiliation: "University of California San Diego"
+version: 0.1.0
+date-released: 2026-12-08
+commit: 5a9a031da203b45b750849566e898648d22a4532ed70eb5e67669d0176ec7038
 license: MIT
+type: software
+url: "https://github.com/holly-jansen/house-legis-replication"
+keywords:
+  - Philippine House of Representatives
+  - legislative data
+  - legislative politics
+  - web scraping
+  - political science
+  - research software
+  - Python
