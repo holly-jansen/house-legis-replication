@@ -56,7 +56,7 @@ be committed or shared (the repository tracks only `data/.gitkeep`).
 
 ## Commands
 
-Run `python scraper/house_legis.py <command> --help` for every option.
+Run `python -m scraper.house_legis <command> --help` for every option.
 
 | Command | Purpose |
 |---|---|
@@ -71,7 +71,7 @@ Run `python scraper/house_legis.py <command> --help` for every option.
 ### collect-bills
 
 ```bash
-python scraper/house_legis.py collect-bills --congress 19
+python -m scraper.house_legis collect-bills --congress 19
 ```
 
 Requests bill numbers `HB00001`, `HB00002`, … in batches (`--batch-size`, default
@@ -85,9 +85,9 @@ resumable side file that replaces the base file only after every known bill was 
 ### collect-series
 
 ```bash
-python scraper/house_legis.py collect-series --congress 20 --series HR
-python scraper/house_legis.py collect-series --congress 20 --series HCR
-python scraper/house_legis.py collect-series --congress 20 --series HJ
+python -m scraper.house_legis collect-series --congress 20 --series HR
+python -m scraper.house_legis collect-series --congress 20 --series HCR
+python -m scraper.house_legis collect-series --congress 20 --series HJ
 ```
 
 `--identifiers-file ids.txt` (one identifier per line, `#` comments allowed; `HR` and
@@ -98,7 +98,7 @@ return are listed in `data/reports/`.
 ### recover-coauthors
 
 ```bash
-python scraper/house_legis.py recover-coauthors --congress 8 --delay 5
+python -m scraper.house_legis recover-coauthors --congress 8 --delay 5
 ```
 
 Run this after `collect-bills` for the same Congress. For each member in the LEGIS
@@ -124,10 +124,10 @@ results page, and keeps the raw HTML. It does **not** re-enumerate bill numbers.
 ### collect-members, build-*
 
 ```bash
-python scraper/house_legis.py collect-members          # needs data/raw/house_data_*.jsonl
-python scraper/house_legis.py build-house-csvs --congresses 8 9 10
-python scraper/house_legis.py build-member-csvs
-python scraper/house_legis.py build-master --first-congress 8 --last-congress 20
+python -m scraper.house_legis collect-members          # needs data/raw/house_data_*.jsonl
+python -m scraper.house_legis build-house-csvs --congresses 8 9 10
+python -m scraper.house_legis build-member-csvs
+python -m scraper.house_legis build-master --first-congress 8 --last-congress 20
 ```
 
 Member profile pages exist only for members of the current Congress; codes of former
