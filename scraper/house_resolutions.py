@@ -24,6 +24,7 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 
 from .common import Pace, RawStore, clean_text, log
+from .legis_response import (fetch_in_page, is_challenge, validate_results_response, validate_roster_response)
 
 
 BASE = "https://www.congress.gov.ph"
@@ -115,16 +116,8 @@ def _wait_for_legis(page, timeout_s: int = 180) -> str:
     )
 
 
-def _fetch_in_page(page, url: str) -> str:
-    return page.evaluate(
-        """
-        async (u) => {
-            const r = await fetch(u);
-            return await r.text();
-        }
-        """,
-        url,
-    )
+def _fetch_in_page(page, url: str) -> dict:
+    return fetch_in_page(page, url)
 
 
 # ---------------------------------------------------------------------
@@ -396,12 +389,9 @@ def scrape(
         # CONGRESS ROSTER
         # -------------------------------------------------------------
 
-        data = json.loads(
-            _fetch_in_page(
-                page,
-                f"{BASE}/legis/data/{congress:02d}",
-            )
-        )
+        roster_url = f"{BASE}/legis/data/{congress:02d}"
+        roster_response = _fetch_in_page(page, roster_url)
+        data = validate_roster_response(roster_response, roster_url)
 
         roster_store = RawStore(
             data_dir
@@ -436,44 +426,32 @@ def scrape(
 
             nonlocal token
 
-            url = (
-                f"{BASE}/legis/results"
-                f"?_token={token}"
-                f"&congress={congress}"
-                f"&signif=NL"
-                f"&qrytype=N"
-                f"&oth_nos={','.join(numbers)}"
-            )
+            def request_url() -> str:
+                return (
+                    f"{BASE}/legis/results"
+                    f"?_token={token}"
+                    f"&congress={congress}"
+                    f"&signif=NL"
+                    f"&qrytype=N"
+                    f"&oth_nos={','.join(numbers)}"
+                )
 
             pace.wait()
+            url = request_url()
+            response = _fetch_in_page(page, url)
 
-            html_text = _fetch_in_page(
-                page,
-                url,
-            )
-
-            if "Just a moment" in html_text[:3000]:
-
+            if is_challenge(response):
                 log(
                     "[house_legislation] Cloudflare "
                     "challenge reappeared; reloading"
                 )
-
-                page.reload(
-                    wait_until="domcontentloaded"
-                )
-
+                page.reload(wait_until="domcontentloaded")
                 token = _wait_for_legis(page)
+                url = request_url()
+                response = _fetch_in_page(page, url)
 
-                html_text = _fetch_in_page(
-                    page,
-                    url,
-                )
-
-            return parse_cards(
-                html_text,
-                series,
-            )
+            html_text = validate_results_response(response, url)
+            return parse_cards(html_text, series)
 
         # -------------------------------------------------------------
         # SAVE

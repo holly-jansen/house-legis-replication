@@ -25,6 +25,11 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 
 from .common import Pace, RawStore, clean_text, log, write_csv
+from .legis_response import (
+    fetch_in_page,
+    is_challenge,
+    validate_profile_response,
+)
 
 BASE = "https://www.congress.gov.ph"
 
@@ -53,9 +58,14 @@ def parse_profile(html_text: str) -> dict:
     soup = BeautifulSoup(html_text, "lxml")
     name_el = soup.select_one(".hm-show-name")
     if name_el is None:
-        return {"found": False, "name": "", "status": "", "role_type": "",
-                "affiliation": "", "committees": []}
+        raise RuntimeError(
+            "Unrecognized LEGIS member profile: .hm-show-name was not present"
+        )
     name = clean_text(name_el.get_text())
+    if not name:
+        raise RuntimeError(
+            "Unrecognized LEGIS member profile: .hm-show-name was empty"
+        )
     name_row = soup.select_one(".hm-show-name-row")
     status = ""
     if name_row:
@@ -123,16 +133,17 @@ def scrape(data_dir: Path, delay: float = 0.8, headless: bool = False,
 
         for i, code in enumerate(todo, 1):
             pace.wait()
-            html_text = page.evaluate(
-                "async (u) => { const r = await fetch(u); return await r.text(); }",
-                f"{BASE}/house-members/view/{code}")
-            if "Just a moment" in html_text[:3000]:
+            profile_url = f"{BASE}/house-members/view/{code}"
+            response = fetch_in_page(page, profile_url)
+            if is_challenge(response):
                 log("[house-members] re-challenged; reloading")
                 page.reload(wait_until="domcontentloaded")
-                page.wait_for_selector("footer, nav", state="attached", timeout=180_000)
-                html_text = page.evaluate(
-                    "async (u) => { const r = await fetch(u); return await r.text(); }",
-                    f"{BASE}/house-members/view/{code}")
+                page.wait_for_selector(
+                    "footer, nav", state="attached", timeout=180_000
+                )
+                response = fetch_in_page(page, profile_url)
+
+            html_text = validate_profile_response(response, profile_url)
             profile = parse_profile(html_text)
             profile["member_code"] = code
             profile["congresses"] = sorted(set(codes.get(code) or []))

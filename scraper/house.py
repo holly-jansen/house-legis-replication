@@ -26,6 +26,7 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 
 from .common import Pace, RawStore, clean_text, log, write_csv
+from .legis_response import (fetch_in_page, is_challenge, validate_results_response, validate_roster_response)
 
 BASE = "https://www.congress.gov.ph"
 MEMBER_CODE_RE = re.compile(r"/house-members/view/([A-Za-z0-9]+)")
@@ -54,9 +55,8 @@ def _wait_for_legis(page, timeout_s: int = 180) -> str:
         ".querySelector('input[name=\"_token\"]').value")
 
 
-def _fetch_in_page(page, url: str) -> str:
-    return page.evaluate(
-        "async (u) => { const r = await fetch(u); return await r.text(); }", url)
+def _fetch_in_page(page, url: str) -> dict:
+    return fetch_in_page(page, url)
 
 
 def parse_cards(html_text: str) -> list[dict]:
@@ -153,10 +153,12 @@ def scrape(congress: int, data_dir: Path, start: int = 1, end: int | None = None
             return summary
 
         # rosters
-        data = json.loads(_fetch_in_page(page, f"{BASE}/legis/data/{congress:02d}"))
+        roster_url = f"{BASE}/legis/data/{congress:02d}"
+        roster_response = _fetch_in_page(page, roster_url)
+        data = validate_roster_response(roster_response, roster_url)
         roster_store = RawStore(data_dir / "raw" / f"house_data_{congress}.jsonl", key="_k")
-        roster_store.path.unlink(missing_ok=True)
-        roster_store.append({"_k": "data", "congress": congress, "data": data})
+        if not roster_store.existing_keys():
+            roster_store.append({"_k": "data", "congress": congress, "data": data})
 
         fetched = 0
         empty_streak = 0
@@ -165,15 +167,22 @@ def scrape(congress: int, data_dir: Path, start: int = 1, end: int | None = None
 
         def fetch_cards(numbers: list[str]) -> list[dict]:
             nonlocal token
-            url = (f"{BASE}/legis/results?_token={token}&congress={congress}"
-                   f"&signif=NL&qrytype=N&oth_nos={','.join(numbers)}")
+
+            def request_url() -> str:
+                return (f"{BASE}/legis/results?_token={token}&congress={congress}"
+                        f"&signif=NL&qrytype=N&oth_nos={','.join(numbers)}")
+
             pace.wait()
-            html_text = _fetch_in_page(page, url)
-            if "Just a moment" in html_text[:3000]:
+            url = request_url()
+            response = _fetch_in_page(page, url)
+            if is_challenge(response):
                 log("[house] re-challenged by Cloudflare; reloading page")
                 page.reload(wait_until="domcontentloaded")
                 token = _wait_for_legis(page)
-                html_text = _fetch_in_page(page, url)
+                url = request_url()
+                response = _fetch_in_page(page, url)
+
+            html_text = validate_results_response(response, url)
             return parse_cards(html_text)
 
         def save_cards(

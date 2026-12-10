@@ -54,33 +54,61 @@ class FakePage:
 
     MAX_REQUESTS = 100  # a correct run never needs this many; stops accidental infinite loops
 
-    def __init__(self, exists, decoys=()):
+    def __init__(self, exists, decoys=(), responses=(), tokens=()):
         self.exists = exists
         self.decoys = list(decoys)
+        self.responses = list(responses)
+        self.tokens = list(tokens) or ["TOKEN"]
+        self.token_calls = 0
         self.requests = []  # one list of requested identifiers per results call
+        self.request_urls = []
+        self.reloads = 0
         self.visited = []
 
     def goto(self, url, **kwargs):
         self.visited.append(url)
 
     def reload(self, **kwargs):
-        pass
+        self.reloads += 1
 
     def wait_for_selector(self, *args, **kwargs):
         return None
 
     def evaluate(self, script, arg=None):
         if arg is None:  # _wait_for_legis token lookup
-            return "TOKEN"
+            value = self.tokens[min(self.token_calls, len(self.tokens) - 1)]
+            self.token_calls += 1
+            return value
         if "/legis/data/" in arg:
-            return json.dumps({"authors": [], "committees": []})
+            return {
+                "status": 200,
+                "url": arg,
+                "body": json.dumps({"authors": [], "committees": []}),
+            }
         if len(self.requests) >= self.MAX_REQUESTS:
             raise AssertionError("runaway enumeration: fake LEGIS request limit hit")
         query = parse_qs(urlparse(arg).query)
         requested = [x for x in query["oth_nos"][0].split(",") if x]
         self.requests.append(requested)
+        self.request_urls.append(arg)
+
+        if self.responses:
+            scripted = self.responses.pop(0)
+            return {
+                "status": scripted.get("status", 200),
+                "url": scripted.get("url", arg),
+                "body": scripted.get("body", ""),
+            }
+
         found = [i for i in requested if self.exists(i)]
-        return "<html><body>" + "".join(card_html(i) for i in found + self.decoys) + "</body></html>"
+        body = "".join(card_html(i) for i in found + self.decoys)
+        if not body:
+            body = "NO RESULTS FOUND."
+        return {
+            "status": 200,
+            "url": arg,
+            "body": "<html><body>" + body + "</body></html>",
+        }
 
 
 class FakeContext:
@@ -117,8 +145,8 @@ class FakePlaywrightCM:
 def fake_site(monkeypatch):
     """Install a fake `playwright.sync_api`; returns a factory(exists, decoys)."""
 
-    def install(exists, decoys=()):
-        page = FakePage(exists, decoys)
+    def install(exists, decoys=(), responses=(), tokens=()):
+        page = FakePage(exists, decoys, responses=responses, tokens=tokens)
         context = FakeContext(page)
         chromium = FakeChromium(context)
         pkg = types.ModuleType("playwright")
@@ -385,3 +413,290 @@ def test_cli_recover_coauthors_is_recovery_only(run_cli):
 def test_cli_rejects_unknown_series(run_cli):
     with pytest.raises(SystemExit):
         run_cli("collect-series", "--congress", "20", "--series", "HB")
+
+
+# ---------------------------------------------------------------------------
+# HTTP response validation and challenge recovery
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("collector,series,prefix", [
+    ("house", None, "HB"),
+    ("series", "HR", "HR"),
+])
+def test_challenge_retry_uses_refreshed_token(
+    fake_site, tmp_path, collector, series, prefix
+):
+    identifier = f"{prefix}00001"
+    challenge = {
+        "status": 200,
+        "body": "<html><title>Just a moment...</title></html>",
+    }
+    valid = {
+        "status": 200,
+        "body": "<html><body>" + card_html(identifier) + "</body></html>",
+    }
+    page, _, _ = fake_site(
+        lambda value: value == identifier,
+        responses=[challenge, valid],
+        tokens=["OLD_TOKEN", "NEW_TOKEN"],
+    )
+
+    if collector == "house":
+        house.scrape(8, tmp_path, end=1, batch_size=1, delay=0)
+        raw = house.raw_path(tmp_path, 8)
+    else:
+        house_resolutions.scrape(
+            8, series, tmp_path, end=1, batch_size=1, delay=0
+        )
+        raw = house_resolutions.raw_path(tmp_path, 8, series)
+
+    assert read_ids(raw, "bill_no" if collector == "house" else "legislation_no") == [
+        identifier
+    ]
+    assert len(page.request_urls) == 2
+    assert parse_qs(urlparse(page.request_urls[0]).query)["_token"] == ["OLD_TOKEN"]
+    assert parse_qs(urlparse(page.request_urls[1]).query)["_token"] == ["NEW_TOKEN"]
+    assert page.reloads == 1
+
+
+@pytest.mark.parametrize("collector,series,prefix", [
+    ("house", None, "HB"),
+    ("series", "HR", "HR"),
+])
+@pytest.mark.parametrize("bad_response", [
+    {"status": 503, "body": "<html>Service unavailable</html>"},
+    {"status": 200, "body": "<html><body></body></html>"},
+    {"status": 200, "body": "<html>Just a moment... challenge</html>"},
+])
+def test_invalid_results_response_aborts_without_checkpoint(
+    fake_site, tmp_path, collector, series, prefix, bad_response
+):
+    scripted_responses = (
+        [bad_response, bad_response]
+        if "Just a moment" in bad_response.get("body", "")
+        else [bad_response]
+    )
+    page, _, _ = fake_site(
+        lambda value: True,
+        responses=scripted_responses,
+    )
+
+    raw = (
+        house.raw_path(tmp_path, 8)
+        if collector == "house"
+        else house_resolutions.raw_path(tmp_path, 8, series)
+    )
+
+    with pytest.raises(RuntimeError):
+        if collector == "house":
+            house.scrape(8, tmp_path, end=1, batch_size=1, delay=0)
+        else:
+            house_resolutions.scrape(
+                8, series, tmp_path, end=1, batch_size=1, delay=0
+            )
+
+    assert not raw.exists()
+    assert len(page.request_urls) == len(scripted_responses)
+
+
+@pytest.mark.parametrize("collector,series", [
+    ("house", None),
+    ("series", "HR"),
+])
+def test_persistent_cloudflare_challenge_aborts(
+    fake_site, tmp_path, collector, series
+):
+    challenge = {
+        "status": 200,
+        "body": "<html><title>Just a moment...</title></html>",
+    }
+    page, _, _ = fake_site(
+        lambda value: True,
+        responses=[challenge, challenge],
+        tokens=["TOKEN_1", "TOKEN_2"],
+    )
+
+    with pytest.raises(RuntimeError, match="Cloudflare challenge"):
+        if collector == "house":
+            house.scrape(8, tmp_path, end=1, batch_size=1, delay=0)
+        else:
+            house_resolutions.scrape(
+                8, series, tmp_path, end=1, batch_size=1, delay=0
+            )
+
+    assert len(page.request_urls) == 2
+    assert page.reloads == 1
+    assert parse_qs(urlparse(page.request_urls[1]).query)["_token"] == ["TOKEN_2"]
+
+
+def test_roster_http_failure_does_not_replace_existing_checkpoint(
+    fake_site, tmp_path
+):
+    raw = tmp_path / "raw" / "house_data_8.jsonl"
+    raw.parent.mkdir(parents=True)
+    original = '{"_k":"data","congress":8,"data":{"authors":[],"committees":[]}}\\n'
+    raw.write_text(original, encoding="utf-8")
+
+    page, _, _ = fake_site(
+        lambda value: True,
+    )
+
+    # The roster request is the first fetch after the page is initialized.
+    original_evaluate = page.evaluate
+
+    def failed_roster(script, arg=None):
+        if arg and "/legis/data/" in arg:
+            return {"status": 503, "url": arg, "body": "temporarily unavailable"}
+        return original_evaluate(script, arg)
+
+    page.evaluate = failed_roster
+
+    with pytest.raises(RuntimeError, match="HTTP status"):
+        house.scrape(8, tmp_path, end=1, batch_size=1, delay=0)
+
+    assert raw.read_text(encoding="utf-8") == original
+
+
+# ---------------------------------------------------------------------------
+# Member-profile response validation and checkpoint safeguards
+# ---------------------------------------------------------------------------
+
+from scraper import house_members
+
+
+class FakeProfilePage:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.visited = []
+        self.reloads = 0
+
+    def goto(self, url, **kwargs):
+        self.visited.append(url)
+
+    def wait_for_selector(self, *args, **kwargs):
+        return None
+
+    def reload(self, **kwargs):
+        self.reloads += 1
+
+    def evaluate(self, script, url=None):
+        if not self.responses:
+            raise AssertionError("Unexpected additional profile request")
+        response = self.responses.pop(0)
+        return {
+            "status": response.get("status", 200),
+            "url": response.get("url", url),
+            "body": response.get("body", ""),
+        }
+
+
+class FakeProfileContext:
+    def __init__(self, page):
+        self.pages = [page]
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class FakeProfileChromium:
+    def __init__(self, context):
+        self.context = context
+
+    def launch_persistent_context(self, *args, **kwargs):
+        return self.context
+
+
+@pytest.fixture
+def fake_profile_browser(monkeypatch):
+    def install(responses):
+        page = FakeProfilePage(responses)
+        context = FakeProfileContext(page)
+        chromium = FakeProfileChromium(context)
+        pkg = types.ModuleType("playwright")
+        api = types.ModuleType("playwright.sync_api")
+        api.sync_playwright = lambda: FakePlaywrightCM(chromium)
+        monkeypatch.setitem(sys.modules, "playwright", pkg)
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+        monkeypatch.setattr(
+            house_members,
+            "collect_codes",
+            lambda data_dir: {"K001": [8]},
+        )
+        return page, context
+
+    return install
+
+
+VALID_PROFILE_HTML = """
+<html><body>
+  <div class="hm-show-name-row">
+    <span class="hm-show-name">JUAN DELA CRUZ</span>
+    <span>Active</span>
+  </div>
+  <div class="hm-show-role">District Representative · First District</div>
+</body></html>
+"""
+
+
+@pytest.mark.parametrize("bad_response", [
+    {"status": 404, "body": "<html>Not Found</html>"},
+    {"status": 503, "body": "<html>Service unavailable</html>"},
+    {"status": 200, "body": "<html>Just a moment...</html>"},
+    {"status": 200, "body": "<html><body>Unrecognized page</body></html>"},
+    {"status": 200, "body": '<div class="hm-show-name">   </div>'},
+])
+def test_member_profile_failure_does_not_checkpoint(
+    fake_profile_browser, tmp_path, bad_response
+):
+    responses = (
+        [bad_response, bad_response]
+        if "Just a moment" in bad_response.get("body", "")
+        else [bad_response]
+    )
+    page, _ = fake_profile_browser(responses)
+
+    with pytest.raises(RuntimeError):
+        house_members.scrape(tmp_path, delay=0)
+
+    checkpoint = tmp_path / "raw" / "house_member_profiles.jsonl"
+    assert not checkpoint.exists()
+    assert len(page.visited) == 1
+    assert not page.responses
+    assert page.reloads == (
+        1 if "Just a moment" in bad_response.get("body", "") else 0
+    )
+
+
+def test_member_profile_valid_response_is_checkpointed(
+    fake_profile_browser, tmp_path
+):
+    page, context = fake_profile_browser([
+        {"status": 200, "body": VALID_PROFILE_HTML}
+    ])
+
+    house_members.scrape(tmp_path, delay=0)
+
+    checkpoint = tmp_path / "raw" / "house_member_profiles.jsonl"
+    records = [
+        json.loads(line)
+        for line in checkpoint.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(records) == 1
+    assert records[0]["member_code"] == "K001"
+    assert records[0]["found"] is True
+    assert records[0]["name"] == "JUAN DELA CRUZ"
+    assert records[0]["congresses"] == [8]
+    assert context.closed
+    assert len(page.visited) == 1
+
+
+def test_parse_profile_rejects_missing_or_blank_name():
+    with pytest.raises(RuntimeError, match="hm-show-name"):
+        house_members.parse_profile("<html><body>Not a profile</body></html>")
+
+    with pytest.raises(RuntimeError, match="empty"):
+        house_members.parse_profile(
+            '<html><body><div class="hm-show-name"> </div></body></html>'
+        )

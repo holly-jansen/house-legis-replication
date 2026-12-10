@@ -2,6 +2,8 @@ import os
 import json
 from pathlib import Path
 import csv
+import shutil
+import tempfile
 
 
 RAW = Path(os.environ.get("LEGISLATION_MASTER_RAW", "data/raw"))
@@ -21,21 +23,28 @@ def read_jsonl(path):
         return []
 
     records = []
-
     with path.open(encoding="utf-8") as f:
         for line_no, line in enumerate(f, start=1):
             line = line.strip()
-
             if not line:
                 continue
 
             try:
-                records.append(json.loads(line))
+                record = json.loads(line)
             except json.JSONDecodeError as e:
-                print(f"WARNING: invalid JSON in {path}, line {line_no}: {e}")
+                raise ValueError(
+                    f"Invalid JSON in {path}, line {line_no}: {e}"
+                ) from e
+
+            if not isinstance(record, dict):
+                raise ValueError(
+                    f"Invalid JSONL record in {path}, line {line_no}: "
+                    "expected a JSON object"
+                )
+
+            records.append(record)
 
     return records
-
 
 def normalize_record(rec, series):
     congress = int(rec["congress"])
@@ -93,6 +102,86 @@ def write_csv(path, rows, fieldnames):
         )
         writer.writeheader()
         writer.writerows(rows)
+
+
+
+def write_csv_outputs_atomically(output_specs):
+    """Stage all CSV outputs before replacing any destination; roll back on failure."""
+    staged = {}
+    backups = {}
+    committed = []
+    preserve_backups = set()
+
+    try:
+        # Write and flush every temporary output before touching existing files.
+        for destination, rows, fieldnames in output_specs:
+            destination = Path(destination)
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{destination.name}.",
+                suffix=".tmp",
+                dir=destination.parent,
+            )
+            os.close(fd)
+            temp_path = Path(temp_name)
+            staged[destination] = temp_path
+
+            write_csv(temp_path, rows, fieldnames)
+            with temp_path.open("rb") as handle:
+                os.fsync(handle.fileno())
+
+        # Copy existing outputs so a later replacement failure can be rolled back.
+        for destination in staged:
+            if destination.exists():
+                fd, backup_name = tempfile.mkstemp(
+                    prefix=f".{destination.name}.",
+                    suffix=".bak",
+                    dir=destination.parent,
+                )
+                os.close(fd)
+                backup_path = Path(backup_name)
+                shutil.copy2(destination, backup_path)
+                backups[destination] = backup_path
+
+        # Commit staged outputs only after all staging and backups succeed.
+        for destination, temp_path in staged.items():
+            os.replace(temp_path, destination)
+            committed.append(destination)
+
+    except BaseException as error:
+        rollback_errors = []
+
+        for destination in reversed(committed):
+            try:
+                if destination in backups:
+                    shutil.copy2(backups[destination], destination)
+                    backups.pop(destination, None)
+                else:
+                    destination.unlink(missing_ok=True)
+            except Exception as rollback_error:
+                rollback_errors.append(
+                    f"{destination}: {rollback_error}"
+                )
+                if destination in backups:
+                    preserve_backups.add(backups[destination])
+
+        if rollback_errors:
+            preserved = [
+                str(path) for path in preserve_backups
+            ]
+            raise RuntimeError(
+                f"CSV output commit failed ({error}); rollback also failed: "
+                + "; ".join(rollback_errors)
+                + ". Preserved backup(s): "
+                + ", ".join(preserved)
+            ) from error
+        raise
+
+    finally:
+        for path in staged.values():
+            path.unlink(missing_ok=True)
+        for path in backups.values():
+            if path not in preserve_backups:
+                path.unlink(missing_ok=True)
 
 
 def main(raw_dir=None, out_dir=None, congress_start=8, congress_end=20):
@@ -198,17 +287,17 @@ def main(raw_dir=None, out_dir=None, congress_start=8, congress_end=20):
         "member_code",
     ]
 
-    write_csv(
-        out_dir / f"legislation_master_c{congress_start}_c{congress_end}.csv",
-        legislation,
-        master_fields,
+    master_path = (
+        out_dir / f"legislation_master_c{congress_start}_c{congress_end}.csv"
+    )
+    authors_path = (
+        out_dir / f"legislation_authors_c{congress_start}_c{congress_end}.csv"
     )
 
-    write_csv(
-        out_dir / f"legislation_authors_c{congress_start}_c{congress_end}.csv",
-        authors,
-        author_fields,
-    )
+    write_csv_outputs_atomically([
+        (master_path, legislation, master_fields),
+        (authors_path, authors, author_fields),
+    ])
 
     # ------------------------------------------------------------
     # SUMMARY
