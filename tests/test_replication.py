@@ -191,3 +191,104 @@ def test_cli_registers_all_public_commands():
         "build-member-csvs",
         "build-master",
     }
+
+
+def test_malformed_jsonl_stops_build_without_changing_outputs(tmp_path):
+    raw_dir = tmp_path / "raw"
+    out_dir = tmp_path / "derived"
+    raw_dir.mkdir()
+    out_dir.mkdir()
+
+    master_path = out_dir / "legislation_master_c8_c8.csv"
+    authors_path = out_dir / "legislation_authors_c8_c8.csv"
+    master_path.write_bytes(b"existing master output\n")
+    authors_path.write_bytes(b"existing authors output\n")
+
+    raw_path = raw_dir / "house_8.jsonl"
+    raw_path.write_text(
+        json.dumps({"congress": 8, "bill_no": "HB00010", "authors": []})
+        + "\n"
+        + '{"congress": 8, broken json}\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=r"house_8\.jsonl, line 2"):
+        master_builder.main(
+            raw_dir=raw_dir,
+            out_dir=out_dir,
+            congress_start=8,
+            congress_end=8,
+        )
+
+    assert master_path.read_bytes() == b"existing master output\n"
+    assert authors_path.read_bytes() == b"existing authors output\n"
+
+
+def test_non_object_jsonl_record_stops_build_with_location(tmp_path):
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "house_8.jsonl").write_text(
+        json.dumps(["not", "an", "object"]) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"house_8\.jsonl, line 1: expected a JSON object",
+    ):
+        master_builder.main(
+            raw_dir=raw_dir,
+            out_dir=tmp_path / "derived",
+            congress_start=8,
+            congress_end=8,
+        )
+
+def test_second_csv_commit_failure_restores_both_existing_outputs(
+    tmp_path, monkeypatch
+):
+    raw_dir = tmp_path / "raw"
+    out_dir = tmp_path / "derived"
+    raw_dir.mkdir()
+    out_dir.mkdir()
+
+    write_jsonl(
+        raw_dir / "house_8.jsonl",
+        [{"congress": 8, "bill_no": "HB00010", "authors": []}],
+    )
+
+    master_path = out_dir / "legislation_master_c8_c8.csv"
+    authors_path = out_dir / "legislation_authors_c8_c8.csv"
+    master_path.write_bytes(b"old master bytes\n")
+    authors_path.write_bytes(b"old authors bytes\n")
+
+    original_replace = master_builder.os.replace
+    failed_commit = False
+
+    def fail_second_commit(source, destination):
+        nonlocal failed_commit
+        source = Path(source)
+        destination = Path(destination)
+
+        if (
+            destination == authors_path
+            and source.suffix == ".tmp"
+            and not failed_commit
+        ):
+            failed_commit = True
+            raise OSError("simulated second-output replacement failure")
+
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(master_builder.os, "replace", fail_second_commit)
+
+    with pytest.raises(OSError, match="simulated second-output"):
+        master_builder.main(
+            raw_dir=raw_dir,
+            out_dir=out_dir,
+            congress_start=8,
+            congress_end=8,
+        )
+
+    assert failed_commit
+    assert master_path.read_bytes() == b"old master bytes\n"
+    assert authors_path.read_bytes() == b"old authors bytes\n"
